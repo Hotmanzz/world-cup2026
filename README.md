@@ -1030,7 +1030,7 @@ const FIXTURES=[
 // BACKEND — Google Apps Script (shared across all users)
 // ⚙️  ตั้งค่า URL ตรงนี้ — แล้วแจกไฟล์นี้ให้ทุกคน
 // ═══════════════════════════════════════════════════════════
-const BAKED_GAS_URL = ''; // ← Admin วาง URL ตรงนี้ แล้ว Save As แจกทีม
+const BAKED_GAS_URL = ''; //https://script.google.com/macros/s/AKfycbyGuoA-uOjsjambQ7MeAaaymMoLB3BBEts0qOBJEZjcM2ZmBu8e3a0nZ5aOY8jzYHeF/exec ← Admin วาง URL ตรงนี้ แล้ว Save As แจกทีม
 
 let GAS_URL = BAKED_GAS_URL || localStorage.getItem('wc2026_gas_url') || '';
 let state={players:{},matches:{},fixtureScores:{}};
