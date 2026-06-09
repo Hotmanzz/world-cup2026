@@ -552,6 +552,24 @@ button{
     <button class="btn-primary btn-full" style="margin-top:10px;height:46px;font-size:14px;font-family:var(--font-display);letter-spacing:.08em;text-transform:uppercase" onclick="doLogin()">
       🔐 เข้าสู่ระบบ
     </button>
+
+    <!-- GAS URL Setup -->
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+      <div style="font-size:11px;color:var(--muted);margin-bottom:6px;letter-spacing:.04em;text-transform:uppercase;display:flex;align-items:center;justify-content:space-between">
+        <span>🌐 Google Apps Script URL (แชร์ข้อมูลข้ามเครื่อง)</span>
+        <span id="gas-status-dot" style="font-size:14px">${localStorage.getItem('wc2026_gas_url')?'🟢':'⚪'}</span>
+      </div>
+      <div style="display:flex;gap:6px">
+        <input type="text" id="gas-url-input" placeholder="https://script.google.com/macros/s/.../exec" value="${localStorage.getItem('wc2026_gas_url')||''}" style="font-size:11px;height:32px">
+        <button onclick="saveGasUrl()" class="btn btn-sm" style="white-space:nowrap;min-width:52px">บันทึก</button>
+        <button onclick="clearGasUrl()" class="btn btn-sm btn-danger" style="min-width:32px" title="ล้าง URL">✕</button>
+      </div>
+      <div id="gas-url-help" style="font-size:10px;color:var(--muted);margin-top:6px;line-height:1.6">
+        ยังไม่ได้ตั้งค่า — ข้อมูลจะเก็บเฉพาะในเบราว์เซอร์นี้เท่านั้น<br>
+        <a href="#" onclick="showGasGuide();return false;" style="color:var(--green)">📖 วิธีสร้าง Google Apps Script</a>
+      </div>
+    </div>
+
     <div class="modal-hint">Admin PIN: <b>0000</b> &nbsp;·&nbsp; ผู้เล่นใหม่สมัครอัตโนมัติ</div>
   </div>
 </div>
@@ -568,6 +586,7 @@ button{
           <span id="user-chip-text"></span>
         </span>
         <button class="btn-logout" id="btn-logout" onclick="logout()" style="display:none">ออกจากระบบ</button>
+        <span id="sync-badge" style="display:none;font-size:11px;padding:3px 10px;background:rgba(255,255,255,.15);border-radius:20px;color:rgba(255,255,255,.8)"></span>
       </div>
     </div>
   </div>
@@ -1004,21 +1023,76 @@ const FIXTURES=[
   {id:'f56',date:'2026-06-25',group:'D',home:'ออสเตรเลีย',away:'ปารากวัย',venue:'Los Angeles'},
 ];
 
-// ═══ STATE ═══
+// ═══════════════════════════════════════════════════════════
+// BACKEND — Google Apps Script (shared across all users)
+// Local fallback → localStorage (single-device only)
+// ═══════════════════════════════════════════════════════════
+let GAS_URL = localStorage.getItem('wc2026_gas_url') || '';
 let state={players:{},matches:{},fixtureScores:{}};
 let curUser=null,fixGroup='ALL',confFilter='ALL',curTab='leaderboard',cdInterval=null;
+let pollInterval=null, lastSyncTs=0, syncBusy=false;
 
-function saveState(){try{localStorage.setItem(STORE_KEY,JSON.stringify(state));}catch(e){}}
-function loadState(){
+// ── persistence helpers ──────────────────────────────────
+async function saveState(){
+  // always write local cache first (instant)
+  try{localStorage.setItem(STORE_KEY,JSON.stringify(state));}catch(e){}
+  if(!GAS_URL)return;
+  try{
+    await fetch(GAS_URL,{method:'POST',body:JSON.stringify({action:'save',data:state})});
+  }catch(e){ showSyncBadge('⚠️ บันทึกไม่สำเร็จ (offline?)','warn'); }
+}
+
+async function loadState(){
+  // 1. load local cache immediately so UI isn't blank
   try{
     const raw=localStorage.getItem(STORE_KEY);
-    if(raw)state=JSON.parse(raw);
-    // Restore fixtures
-    Object.entries(state.fixtureScores||{}).forEach(([id,sc])=>{
-      const f=FIXTURES.find(x=>x.id===id);
-      if(f){f.hScore=sc.h;f.aScore=sc.a;f.played=true;}
-    });
+    if(raw){ state=JSON.parse(raw); applyFixtureScores(); }
   }catch(e){}
+  // 2. if GAS URL set, fetch shared state from server
+  if(GAS_URL) await syncFromServer();
+}
+
+async function syncFromServer(silent=false){
+  if(syncBusy)return;
+  syncBusy=true;
+  if(!silent)showSyncBadge('🔄 กำลังซิงค์...','info');
+  try{
+    const r=await fetch(GAS_URL+'?action=load&t='+Date.now());
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const remote=await r.json();
+    if(remote&&remote.players){
+      state=remote;
+      try{localStorage.setItem(STORE_KEY,JSON.stringify(state));}catch(e){}
+      applyFixtureScores();
+      render();
+      lastSyncTs=Date.now();
+      showSyncBadge('✅ ซิงค์ล่าสุด '+new Date().toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit',second:'2-digit'}),'ok');
+    }
+  }catch(e){
+    showSyncBadge('❌ ซิงค์ไม่ได้ — ตรวจสอบ GAS URL','error');
+  }finally{ syncBusy=false; }
+}
+
+function applyFixtureScores(){
+  Object.entries(state.fixtureScores||{}).forEach(([id,sc])=>{
+    const f=FIXTURES.find(x=>x.id===id);
+    if(f){f.hScore=sc.h;f.aScore=sc.a;f.played=true;}
+  });
+}
+
+function startPolling(){
+  if(pollInterval)clearInterval(pollInterval);
+  if(!GAS_URL)return;
+  pollInterval=setInterval(()=>syncFromServer(true), 15000); // poll ทุก 15 วินาที
+}
+
+function showSyncBadge(msg, type='info'){
+  const el=document.getElementById('sync-badge');
+  if(!el)return;
+  const colors={info:'var(--muted)',ok:'var(--green)',warn:'var(--gold)',error:'var(--red)'};
+  el.style.color=colors[type]||'var(--muted)';
+  el.textContent=msg;
+  el.style.display='inline-flex';
 }
 
 // ═══ HELPERS ═══
@@ -1067,6 +1141,7 @@ function doLogin(){
 }
 
 function logout(){
+  if(pollInterval){clearInterval(pollInterval);pollInterval=null;}
   curUser=null;
   document.getElementById('login-modal').style.display='flex';
   document.getElementById('login-name').value='';
@@ -1074,6 +1149,7 @@ function logout(){
   document.getElementById('login-alert').innerHTML='';
   document.getElementById('user-chip').style.display='none';
   document.getElementById('btn-logout').style.display='none';
+  document.getElementById('sync-badge').style.display='none';
   document.getElementById('deadline-banner').innerHTML='';
   if(cdInterval){clearInterval(cdInterval);cdInterval=null;}
 }
@@ -1322,9 +1398,163 @@ function removePlayer(id){
   delete state.players[id];saveState();render();
 }
 
+// ═══ GAS URL HELPERS ═══
+function saveGasUrl(){
+  const url=(document.getElementById('gas-url-input')?.value||'').trim();
+  if(url&&!url.startsWith('https://script.google.com')){
+    alert('URL ต้องเริ่มต้นด้วย https://script.google.com');return;
+  }
+  GAS_URL=url;
+  localStorage.setItem('wc2026_gas_url',url);
+  const dot=document.getElementById('gas-status-dot');
+  const help=document.getElementById('gas-url-help');
+  if(url){
+    if(dot)dot.textContent='🟢';
+    if(help)help.innerHTML='🟢 เชื่อมต่อ GAS แล้ว — ข้อมูลจะแชร์กับทุกคน<br><a href="#" onclick="testGasConnection();return false;" style="color:var(--green)">ทดสอบการเชื่อมต่อ</a>';
+    syncFromServer();
+    startPolling();
+  }else{
+    if(dot)dot.textContent='⚪';
+    if(help)help.innerHTML='ล้าง URL แล้ว — ข้อมูลจะเก็บเฉพาะในเบราว์เซอร์นี้';
+    if(pollInterval){clearInterval(pollInterval);pollInterval=null;}
+  }
+}
+
+function clearGasUrl(){
+  document.getElementById('gas-url-input').value='';
+  saveGasUrl();
+}
+
+async function testGasConnection(){
+  showSyncBadge('🔄 ทดสอบการเชื่อมต่อ...','info');
+  try{
+    const r=await fetch(GAS_URL+'?action=ping&t='+Date.now());
+    const d=await r.json();
+    if(d.ok){showSyncBadge('✅ เชื่อมต่อสำเร็จ!','ok');alert('✅ เชื่อมต่อ Google Apps Script สำเร็จ!');}
+    else throw new Error(JSON.stringify(d));
+  }catch(e){showSyncBadge('❌ เชื่อมต่อไม่ได้','error');alert('❌ เชื่อมต่อไม่ได้: '+e.message);}
+}
+
+function showGasGuide(){
+  document.getElementById('gas-guide-modal').style.display='flex';
+}
+function closeGasGuide(){
+  document.getElementById('gas-guide-modal').style.display='none';
+}
+
 // ═══ INIT ═══
-loadState();
-render();
+loadState().then(()=>{ render(); startPolling(); });
 </script>
+<!-- ════ GAS GUIDE MODAL ════ -->
+<div id="gas-guide-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:300;align-items:center;justify-content:center;backdrop-filter:blur(4px)">
+  <div style="background:#fff;border-radius:16px;padding:1.75rem;width:640px;max-width:95vw;max-height:90vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.3)">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem">
+      <div style="font-family:var(--font-display);font-size:18px;font-weight:700;letter-spacing:.04em">📖 วิธีสร้าง Google Apps Script</div>
+      <button onclick="closeGasGuide()" class="btn btn-sm">✕ ปิด</button>
+    </div>
+
+    <div class="alert a-info" style="margin-bottom:1rem;font-size:13px">
+      Google Apps Script ทำหน้าที่เป็น <b>database ฟรี</b> — ทุกคนที่เปิดเว็บจะเห็นข้อมูลชุดเดียวกัน sync ทุก 15 วินาที
+    </div>
+
+    <div style="display:grid;gap:12px">
+
+      <div style="padding:12px 14px;background:var(--bg-surf);border:1.5px solid var(--border);border-radius:var(--radius-sm)">
+        <div style="font-weight:600;margin-bottom:6px">ขั้นตอนที่ 1 — สร้าง Apps Script</div>
+        <div style="font-size:13px;color:var(--text-2);line-height:1.8">
+          1. เปิด <a href="https://script.google.com" target="_blank" style="color:var(--green);font-weight:600">script.google.com</a><br>
+          2. คลิก <b>+ โปรเจกต์ใหม่</b><br>
+          3. ลบโค้ดเดิมออกทั้งหมด แล้ว <b>วางโค้ดด้านล่าง</b><br>
+          4. คลิก 💾 บันทึก
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <div style="font-weight:600;font-size:13px">โค้ด Apps Script (คัดลอกทั้งหมด)</div>
+          <button onclick="copyGasCode()" class="btn btn-sm" style="font-size:11px">📋 คัดลอก</button>
+        </div>
+        <pre id="gas-code" style="background:#1A2820;color:#A8F0C0;padding:14px;border-radius:var(--radius-sm);font-size:11px;overflow-x:auto;line-height:1.6;white-space:pre-wrap">const SHEET_NAME = 'WC2026';
+
+function doGet(e) {
+  const action = e.parameter.action;
+  if (action === 'ping') return jsonRes({ok:true});
+  if (action === 'load') return jsonRes(loadData());
+  return jsonRes({error:'unknown action'});
+}
+
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    if (body.action === 'save') {
+      saveData(body.data);
+      return jsonRes({ok:true});
+    }
+  } catch(err) { return jsonRes({error:err.message}); }
+}
+
+function getSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(SHEET_NAME);
+  if (!sh) { sh = ss.insertSheet(SHEET_NAME); sh.getRange('A1').setValue('{}'); }
+  return sh;
+}
+
+function loadData() {
+  try {
+    const val = getSheet().getRange('A1').getValue();
+    return val ? JSON.parse(val) : {};
+  } catch(e) { return {}; }
+}
+
+function saveData(data) {
+  getSheet().getRange('A1').setValue(JSON.stringify(data));
+}
+
+function jsonRes(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}</pre>
+      </div>
+
+      <div style="padding:12px 14px;background:var(--bg-surf);border:1.5px solid var(--border);border-radius:var(--radius-sm)">
+        <div style="font-weight:600;margin-bottom:6px">ขั้นตอนที่ 2 — Deploy</div>
+        <div style="font-size:13px;color:var(--text-2);line-height:1.9">
+          1. คลิก <b>Deploy → New deployment</b> (มุมขวาบน)<br>
+          2. เลือก Type: <b>Web app</b><br>
+          3. Execute as: <b>Me</b><br>
+          4. Who has access: <b>Anyone</b> ← สำคัญมาก!<br>
+          5. คลิก <b>Deploy</b> → Copy URL ที่ได้
+        </div>
+      </div>
+
+      <div style="padding:12px 14px;background:var(--green-lt);border:1.5px solid var(--border-gr);border-radius:var(--radius-sm)">
+        <div style="font-weight:600;margin-bottom:6px;color:var(--green)">ขั้นตอนที่ 3 — วาง URL ในแอป</div>
+        <div style="font-size:13px;color:var(--text-2);line-height:1.8">
+          นำ URL ที่ได้ (รูปแบบ <code style="background:var(--bg);padding:1px 5px;border-radius:3px">https://script.google.com/macros/s/.../exec</code>)<br>
+          วางในช่อง <b>Google Apps Script URL</b> ที่หน้า Login แล้วคลิก <b>บันทึก</b>
+        </div>
+      </div>
+
+      <div class="alert a-warning" style="font-size:12px">
+        <b>หมายเหตุ:</b> ครั้งแรก Google อาจขอให้ Authorize — คลิก Allow ได้เลย เป็นโค้ดของคุณเอง
+      </div>
+
+    </div>
+
+    <button class="btn-primary btn-full" style="margin-top:1rem" onclick="closeGasGuide()">เข้าใจแล้ว ✓</button>
+  </div>
+</div>
+
+<script>
+function copyGasCode(){
+  const code=document.getElementById('gas-code').textContent;
+  navigator.clipboard.writeText(code).then(()=>{
+    const btn=event.target;btn.textContent='✅ คัดลอกแล้ว!';
+    setTimeout(()=>btn.textContent='📋 คัดลอก',2000);
+  });
+}
+</script>
+
 </body>
 </html>
