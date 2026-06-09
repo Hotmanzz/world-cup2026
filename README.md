@@ -555,18 +555,20 @@ button{
 
     <!-- GAS URL Setup -->
     <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
-      <div style="font-size:11px;color:var(--muted);margin-bottom:6px;letter-spacing:.04em;text-transform:uppercase;display:flex;align-items:center;justify-content:space-between">
-        <span>🌐 Google Apps Script URL (แชร์ข้อมูลข้ามเครื่อง)</span>
-        <span id="gas-status-dot" style="font-size:14px">${localStorage.getItem('wc2026_gas_url')?'🟢':'⚪'}</span>
-      </div>
-      <div style="display:flex;gap:6px">
-        <input type="text" id="gas-url-input" placeholder="https://script.google.com/macros/s/.../exec" value="${localStorage.getItem('wc2026_gas_url')||''}" style="font-size:11px;height:32px">
-        <button onclick="saveGasUrl()" class="btn btn-sm" style="white-space:nowrap;min-width:52px">บันทึก</button>
-        <button onclick="clearGasUrl()" class="btn btn-sm btn-danger" style="min-width:32px" title="ล้าง URL">✕</button>
-      </div>
-      <div id="gas-url-help" style="font-size:10px;color:var(--muted);margin-top:6px;line-height:1.6">
-        ยังไม่ได้ตั้งค่า — ข้อมูลจะเก็บเฉพาะในเบราว์เซอร์นี้เท่านั้น<br>
-        <a href="#" onclick="showGasGuide();return false;" style="color:var(--green)">📖 วิธีสร้าง Google Apps Script</a>
+      <div id="gas-connection-status"></div>
+      <div id="gas-setup-section">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:6px;letter-spacing:.04em;text-transform:uppercase">
+          🌐 เชื่อมต่อฐานข้อมูลกลาง (Google Apps Script)
+        </div>
+        <div style="display:flex;gap:6px;margin-bottom:6px">
+          <input type="text" id="gas-url-input" placeholder="https://script.google.com/macros/s/.../exec" style="font-size:11px;height:32px">
+          <button onclick="applyAndBakeUrl()" class="btn btn-sm" style="white-space:nowrap;min-width:60px">ใช้งาน</button>
+        </div>
+        <div style="font-size:11px;color:var(--muted);line-height:1.7">
+          วาง GAS URL แล้วกด <b>ใช้งาน</b> → แอปจะดาวน์โหลดไฟล์ใหม่พร้อม URL ฝังไว้<br>
+          แจกไฟล์นั้นให้ทีม — ทุกคนเชื่อมต่อได้ทันทีโดยไม่ต้องตั้งค่าอีก<br>
+          <a href="#" onclick="showGasGuide();return false;" style="color:var(--green)">📖 วิธีสร้าง Google Apps Script (คลิกดู)</a>
+        </div>
       </div>
     </div>
 
@@ -1023,11 +1025,14 @@ const FIXTURES=[
   {id:'f56',date:'2026-06-25',group:'D',home:'ออสเตรเลีย',away:'ปารากวัย',venue:'Los Angeles'},
 ];
 
+
 // ═══════════════════════════════════════════════════════════
 // BACKEND — Google Apps Script (shared across all users)
-// Local fallback → localStorage (single-device only)
+// ⚙️  ตั้งค่า URL ตรงนี้ — แล้วแจกไฟล์นี้ให้ทุกคน
 // ═══════════════════════════════════════════════════════════
-let GAS_URL = localStorage.getItem('wc2026_gas_url') || '';
+const BAKED_GAS_URL = ''; // ← Admin วาง URL ตรงนี้ แล้ว Save As แจกทีม
+
+let GAS_URL = BAKED_GAS_URL || localStorage.getItem('wc2026_gas_url') || '';
 let state={players:{},matches:{},fixtureScores:{}};
 let curUser=null,fixGroup='ALL',confFilter='ALL',curTab='leaderboard',cdInterval=null;
 let pollInterval=null, lastSyncTs=0, syncBusy=false;
@@ -1398,52 +1403,121 @@ function removePlayer(id){
   delete state.players[id];saveState();render();
 }
 
-// ═══ GAS URL HELPERS ═══
-function saveGasUrl(){
-  const url=(document.getElementById('gas-url-input')?.value||'').trim();
-  if(url&&!url.startsWith('https://script.google.com')){
-    alert('URL ต้องเริ่มต้นด้วย https://script.google.com');return;
-  }
-  GAS_URL=url;
-  localStorage.setItem('wc2026_gas_url',url);
-  const dot=document.getElementById('gas-status-dot');
-  const help=document.getElementById('gas-url-help');
-  if(url){
-    if(dot)dot.textContent='🟢';
-    if(help)help.innerHTML='🟢 เชื่อมต่อ GAS แล้ว — ข้อมูลจะแชร์กับทุกคน<br><a href="#" onclick="testGasConnection();return false;" style="color:var(--green)">ทดสอบการเชื่อมต่อ</a>';
-    syncFromServer();
-    startPolling();
+// ═══ GAS URL — BAKE INTO FILE & DOWNLOAD ═══
+
+function initGasStatusUI(){
+  const el=document.getElementById('gas-connection-status');
+  if(!el)return;
+  if(GAS_URL){
+    el.innerHTML=`<div class="alert a-success" style="margin-bottom:10px;font-size:12px">
+      🟢 เชื่อมต่อฐานข้อมูลกลางแล้ว — ข้อมูลแชร์กับทุกคน<br>
+      <span style="font-size:10px;opacity:.8;word-break:break-all">${GAS_URL.slice(0,60)}...</span>
+    </div>`;
+    document.getElementById('gas-setup-section').style.display='none';
   }else{
-    if(dot)dot.textContent='⚪';
-    if(help)help.innerHTML='ล้าง URL แล้ว — ข้อมูลจะเก็บเฉพาะในเบราว์เซอร์นี้';
-    if(pollInterval){clearInterval(pollInterval);pollInterval=null;}
+    el.innerHTML=`<div class="alert a-warning" style="margin-bottom:10px;font-size:12px">
+      ⚪ ยังไม่ได้เชื่อมต่อฐานข้อมูลกลาง — ข้อมูลเก็บเฉพาะในเครื่องนี้เท่านั้น
+    </div>`;
   }
 }
 
+function applyAndBakeUrl(){
+  const url=(document.getElementById('gas-url-input')?.value||'').trim();
+  if(!url){ alert('กรุณากรอก GAS URL ก่อน'); return; }
+  if(!url.startsWith('https://script.google.com')){
+    alert('URL ต้องเริ่มต้นด้วย https://script.google.com'); return;
+  }
+  // ทดสอบการเชื่อมต่อก่อน แล้วค่อย bake
+  const btn=event.target;
+  btn.textContent='⏳ กำลังทดสอบ...'; btn.disabled=true;
+  fetch(url+'?action=ping&t='+Date.now())
+    .then(r=>r.json())
+    .then(d=>{
+      if(!d.ok)throw new Error('GAS ตอบกลับผิดรูปแบบ');
+      bakeUrlIntoFile(url);
+    })
+    .catch(e=>{
+      btn.textContent='ใช้งาน'; btn.disabled=false;
+      if(confirm(`⚠️ ทดสอบไม่สำเร็จ: ${e.message}\n\nต้องการฝัง URL ไว้ในไฟล์โดยไม่ทดสอบหรือไม่?`)){
+        bakeUrlIntoFile(url);
+      }
+    });
+}
+
+function bakeUrlIntoFile(url){
+  // ดึง source HTML ของไฟล์ปัจจุบัน แทนที่ BAKED_GAS_URL แล้ว download
+  fetch(location.href)
+    .then(r=>r.text())
+    .then(html=>{
+      // แทนที่ค่า BAKED_GAS_URL ในไฟล์
+      const newHtml=html.replace(
+        /const BAKED_GAS_URL = '.*?';/,
+        `const BAKED_GAS_URL = '${url}';`
+      );
+      if(newHtml===html){
+        alert('❌ ไม่พบ BAKED_GAS_URL ในไฟล์ — อาจเป็นเพราะเปิดจาก cache\nลองกด Ctrl+Shift+R แล้วลองใหม่');
+        return;
+      }
+      // trigger download
+      const blob=new Blob([newHtml],{type:'text/html;charset=utf-8'});
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);
+      a.download='wc2026_fantasy.html';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      // ใช้ URL ใน session ปัจจุบันด้วย
+      GAS_URL=url;
+      localStorage.setItem('wc2026_gas_url',url);
+      syncFromServer(); startPolling();
+      initGasStatusUI();
+      alert('✅ ดาวน์โหลดไฟล์ใหม่แล้ว!\n\nแจกไฟล์ wc2026_fantasy.html ให้ทีม\nทุกคนเปิดไฟล์นั้นจะเชื่อมต่อฐานข้อมูลกลางได้เลยโดยไม่ต้องตั้งค่า');
+    })
+    .catch(()=>{
+      // fetch ไม่ได้เพราะ file:// protocol — ให้ user แก้ไขเอง
+      showManualBakeInstructions(url);
+    });
+}
+
+function showManualBakeInstructions(url){
+  alert(
+    `📋 วิธีฝัง URL ด้วยตนเอง (เพราะเปิดจาก file:// ไม่สามารถ auto-download ได้)\n\n` +
+    `1. เปิดไฟล์ wc2026_fantasy.html ด้วย Notepad หรือ VSCode\n` +
+    `2. ค้นหา: const BAKED_GAS_URL = '';\n` +
+    `3. แทนที่ด้วย: const BAKED_GAS_URL = '${url}';\n` +
+    `4. บันทึกไฟล์ แล้วแจกให้ทีม\n\n` +
+    `URL ที่ต้องวาง:\n${url}`
+  );
+  // ใช้ในเครื่องนี้ก่อนแม้ยังไม่ได้แก้ไฟล์
+  GAS_URL=url;
+  localStorage.setItem('wc2026_gas_url',url);
+  syncFromServer(); startPolling(); initGasStatusUI();
+}
+
+function saveGasUrl(){ applyAndBakeUrl(); }
 function clearGasUrl(){
-  document.getElementById('gas-url-input').value='';
-  saveGasUrl();
+  GAS_URL=''; localStorage.removeItem('wc2026_gas_url');
+  if(pollInterval){clearInterval(pollInterval);pollInterval=null;}
+  initGasStatusUI();
+  showSyncBadge('ล้าง GAS URL แล้ว','warn');
 }
 
 async function testGasConnection(){
-  showSyncBadge('🔄 ทดสอบการเชื่อมต่อ...','info');
+  if(!GAS_URL){ alert('ยังไม่ได้ตั้งค่า GAS URL'); return; }
+  showSyncBadge('🔄 ทดสอบ...','info');
   try{
     const r=await fetch(GAS_URL+'?action=ping&t='+Date.now());
     const d=await r.json();
-    if(d.ok){showSyncBadge('✅ เชื่อมต่อสำเร็จ!','ok');alert('✅ เชื่อมต่อ Google Apps Script สำเร็จ!');}
+    if(d.ok){ showSyncBadge('✅ เชื่อมต่อสำเร็จ','ok'); alert('✅ เชื่อมต่อสำเร็จ!'); }
     else throw new Error(JSON.stringify(d));
-  }catch(e){showSyncBadge('❌ เชื่อมต่อไม่ได้','error');alert('❌ เชื่อมต่อไม่ได้: '+e.message);}
+  }catch(e){ showSyncBadge('❌ เชื่อมต่อไม่ได้','error'); alert('❌ '+e.message); }
 }
 
-function showGasGuide(){
-  document.getElementById('gas-guide-modal').style.display='flex';
-}
-function closeGasGuide(){
-  document.getElementById('gas-guide-modal').style.display='none';
-}
+function showGasGuide(){ document.getElementById('gas-guide-modal').style.display='flex'; }
+function closeGasGuide(){ document.getElementById('gas-guide-modal').style.display='none'; }
 
 // ═══ INIT ═══
 loadState().then(()=>{ render(); startPolling(); });
+initGasStatusUI();
 </script>
 <!-- ════ GAS GUIDE MODAL ════ -->
 <div id="gas-guide-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:300;align-items:center;justify-content:center;backdrop-filter:blur(4px)">
